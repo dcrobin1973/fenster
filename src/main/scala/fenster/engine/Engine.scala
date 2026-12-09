@@ -22,6 +22,16 @@ enum Mode:
   case DwinDel, Master, Monocle, Floating, Column
 
 object Mode:
+  /** Canonical mode cycle (MODE_CYCLE_REQUESTED):
+    * DwinDel -> Master -> Monocle -> Floating -> Column -> DwinDel.
+    * Mirrors kylisi-layout's Mode::cycle_next. */
+  def cycleNext(m: Mode): Mode = m match
+    case Mode.DwinDel  => Mode.Master
+    case Mode.Master   => Mode.Monocle
+    case Mode.Monocle  => Mode.Floating
+    case Mode.Floating => Mode.Column
+    case Mode.Column   => Mode.DwinDel
+
   def fromName(s: String): Option[Mode] = s match
     case "DWINDEL" => Some(DwinDel)
     case "MASTER"  => Some(Master)

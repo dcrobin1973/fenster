@@ -14,14 +14,20 @@ import kylisi.v1 as pb
   * (the mandatory resync path per docs/LAYOUT.md). */
 object Daemon:
 
-  private def engineFor(mode: pb.Mode): Option[LayoutEngine] =
+  private def engineFor(mode: Mode): Option[LayoutEngine] =
     mode match
-      case pb.Mode.DWINDEL  => Some(DwindleEngine())
-      case pb.Mode.MASTER   => Some(MasterEngine())
-      case pb.Mode.MONOCLE  => Some(MonocleEngine())
-      case pb.Mode.FLOATING => Some(FloatingEngine())
-      case pb.Mode.COLUMN   => Some(ColumnEngine())
-      case _                => None
+      case Mode.DwinDel  => Some(DwindleEngine())
+      case Mode.Master   => Some(MasterEngine())
+      case Mode.Monocle  => Some(MonocleEngine())
+      case Mode.Floating => Some(FloatingEngine())
+      case Mode.Column   => Some(ColumnEngine())
+
+  private def pbModeOf(m: Mode): pb.Mode = m match
+    case Mode.DwinDel  => pb.Mode.DWINDEL
+    case Mode.Master   => pb.Mode.MASTER
+    case Mode.Monocle  => pb.Mode.MONOCLE
+    case Mode.Floating => pb.Mode.FLOATING
+    case Mode.Column   => pb.Mode.COLUMN
 
   private def toEngineRequest(req: pb.LayoutRequest): LayoutRequest =
     LayoutRequest(
@@ -81,16 +87,21 @@ object Daemon:
       client.nextLayoutRequest(Duration.ofSeconds(30)) match
         case None => () // heartbeat/poll cadence
         case Some(req) =>
-          val engine = engineFor(req.mode)
-          engine match
+          // MODE_CYCLE_REQUESTED: the daemon decides the next mode
+          // (same order as the Rust fallback: Mode.cycleNext).
+          val answerMode =
+            if req.trigger == pb.LayoutRequest.Trigger.MODE_CYCLE_REQUESTED
+            then Mode.cycleNext(engineMode(req.mode))
+            else engineMode(req.mode)
+          engineFor(answerMode) match
             case None =>
-              println(s"[fenster] request epoch=${req.epoch}: no engine for mode ${req.mode}, ignoring")
+              println(s"[fenster] request epoch=${req.epoch}: no engine for mode $answerMode, ignoring")
             case Some(eng) =>
               tag += 1
-              val solution = eng.layout(toEngineRequest(req))
+              val solution = eng.layout(toEngineRequest(req).copy(mode = answerMode))
               val submit = pb.SubmitLayout(
                 epoch = req.epoch,
-                mode = req.mode,
+                mode = pbModeOf(answerMode),
                 placements = solution.placements.map { p =>
                   pb.WindowPlacement(p.windowId, Some(pb.Rect(p.rect.x, p.rect.y, p.rect.width, p.rect.height)))
                 },
