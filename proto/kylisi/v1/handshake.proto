@@ -1,0 +1,87 @@
+// kylisi-ipc — v0.1 (draft)
+//
+// Handshake and liveness. These messages are version-independent in the
+// sense that they are how the version is negotiated: every connection
+// begins with them, on both channels, before any other message is legal.
+//
+// Message IDs are assigned in docs/TRANSPORT.md and are part of the
+// contract: additive-only, never reused within a major version.
+
+syntax = "proto3";
+
+package kylisi.v1;
+
+// Sent by the client as the first frame on every connection.
+message ClientHello {
+  // Inclusive range of protocol versions the client can speak.
+  // The server selects the highest version it shares with this range.
+  uint32 protocol_min = 1;
+  uint32 protocol_max = 2;
+
+  // Identification for logs and diagnostics. Not authenticated; servers
+  // MUST NOT make security decisions based on these values.
+  string client_name = 3;     // e.g. "fenster"
+  string client_version = 4;  // e.g. "0.1.0"
+
+  // Capability negotiation: names of the protocol families the client
+  // intends to use (e.g. "layout", "shell" once defined). The server
+  // confirms the intersection in ServerHello; a client must not send
+  // messages of a family the server did not confirm. The registry of
+  // capability names lives in this repo and is additive-only.
+  repeated string capabilities = 5;
+}
+
+// The server's answer to a successful ClientHello.
+message ServerHello {
+  // The single version chosen for this connection, in
+  // [client.protocol_min, client.protocol_max]. All further frames on this
+  // connection use this version's message set.
+  uint32 protocol_version = 1;
+
+  string server_name = 2;     // e.g. "kylisiwm"
+  string server_version = 3;  // e.g. "0.1.0"
+
+  // The capabilities the server supports, drawn from the client's request:
+  // the intersection of client and server sets. Absent from this list means
+  // refused for this connection.
+  repeated string capabilities = 4;
+
+  // Channel-keeping constants, in milliseconds. A client that sees no
+  // server frame within heartbeat_ms x 2 on the command channel should
+  // consider the connection dead, reconnect, and resnapshot (the snapshot
+  // request arrives with the layout family in v0.2).
+  uint32 heartbeat_ms = 5;
+}
+
+// The server's answer to a failed handshake, sent instead of ServerHello.
+// The server closes the connection immediately after sending it.
+message HandshakeError {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // No version shared between client range and server support.
+    NO_SHARED_VERSION = 1;
+    // The client requested capabilities the server cannot serve at the
+    // selected version. `supported_versions` still lists what it can do.
+    CAPABILITY_REFUSED = 2;
+    // Protocol violation: first frame was not ClientHello, or the frame
+    // was malformed. Cannot be negotiated; the client is at fault.
+    BAD_HELLO = 3;
+  }
+
+  Reason reason = 1;
+  string detail = 2;             // human-readable, for logs only
+  repeated uint32 supported_versions = 3;  // server-side version list
+}
+
+// Liveness probe on the command channel. The server MUST answer every Ping
+// with exactly one Pong. Used by clients to measure round-trip time and by
+// the watchdog policy on both sides: a side that misses its window must be
+// treated as gone, never waited on indefinitely.
+message Ping {
+  // Opaque token echoed back in the matching Pong.
+  uint64 token = 1;
+}
+
+message Pong {
+  uint64 token = 1;
+}

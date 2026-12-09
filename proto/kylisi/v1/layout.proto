@@ -1,0 +1,185 @@
+// kylisi-ipc — v0.2 (draft)
+//
+// The layout family: the reconciliation loop between KylisiWM (server) and
+// the Fenster daemon (client). Capability name: "layout".
+//
+// Model (full semantics in docs/LAYOUT.md):
+//   1. Server sends LayoutRequest (event) after a discrete trigger:
+//      window opened/closed, mode cycle keybinding, workspace or output
+//      change, gesture ended, or client subscribe.
+//   2. Client answers with SubmitLayout (command) echoing the request's
+//      epoch, carrying a complete set of window placements.
+//   3. Server replies LayoutVerdict: accepted, or rejected (stale epoch,
+//      expired deadline, invalid geometry) with its current epoch.
+//   4. On rejection, the client MUST RequestSnapshot before submitting
+//      again; blind retries are a protocol violation.
+//
+// The server never blocks on the client. Missing the deadline means the
+// server's built-in layout commits, the epoch advances, and the client
+// receives an AuthorityNotice. The compositor must remain fully usable
+// with no client connected at all.
+
+syntax = "proto3";
+
+package kylisi.v1;
+
+// ---------------------------------------------------------------------------
+// Shared geometry. All coordinates are OUTPUT LOGICAL coordinates (scale
+// already applied), origin at the output's top-left.
+// ---------------------------------------------------------------------------
+
+message Rect {
+  uint32 x = 1;
+  uint32 y = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+}
+
+message OutputInfo {
+  uint64 output_id = 1;
+  Rect logical_bounds = 2;  // full usable area of this output
+  string name = 3;          // e.g. "DP-1"; may be empty
+}
+
+message WindowInfo {
+  uint64 window_id = 1;      // server-assigned, stable for the toplevel's life
+  string app_id = 2;         // may be empty
+  string title = 3;          // may be empty
+  uint32 min_width = 4;      // 0 = no hint
+  uint32 min_height = 5;     // 0 = no hint
+  uint32 max_width = 6;      // 0 = no hint
+  uint32 max_height = 7;     // 0 = no hint
+  bool focused = 8;
+  bool floating = 9;
+}
+
+message WindowPlacement {
+  uint64 window_id = 1;
+  Rect rect = 2;
+}
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  DWINDEL = 1;
+  MASTER = 2;
+  MONOCLE = 3;
+  FLOATING = 4;
+  COLUMN = 5;  // KyLisi's vertical scrolling column layout
+  reserved 6;  // SNAP (aero-snap) arrives with its own session
+}
+
+// ---------------------------------------------------------------------------
+// Events (server -> client, evt channel). Field 1 is always the per-
+// connection sequence number: monotonic, gap => resnapshot.
+// ---------------------------------------------------------------------------
+
+message LayoutRequest {
+  uint64 seq = 1;
+  uint64 epoch = 2;        // server epoch at trigger time; echo in SubmitLayout
+  Trigger trigger = 3;
+  uint32 deadline_ms = 4;  // remaining budget; default 50 (docs/LAYOUT.md)
+  Mode mode = 5;           // mode active when the trigger occurred
+  OutputInfo output = 6;  // this request lays out THIS output only
+  repeated WindowInfo windows = 7;  // every toplevel on the output, in no
+                                    // guaranteed order
+  // Every window's committed placement at trigger time (new windows may be
+  // absent). Makes requests stateless: FLOATING can echo, COLUMN can use
+  // natural heights, and GESTURE_ENDED canonicalization sees the committed
+  // tentative result.
+  repeated WindowPlacement current_placements = 8;
+
+  enum Trigger {
+    TRIGGER_UNSPECIFIED = 0;
+    WINDOW_ADDED = 1;
+    WINDOW_REMOVED = 2;
+    FOCUS_CHANGED = 3;
+    MODE_CYCLE_REQUESTED = 4;  // user pressed the mode-cycle keybinding; the
+                               // client decides the next mode and returns it
+                               // in SubmitLayout
+    WORKSPACE_CHANGED = 5;
+    OUTPUT_CHANGED = 6;        // resolution, scale, or logical geometry change
+    GESTURE_ENDED = 7;         // drag/resize finished; canonicalize now
+    INITIAL = 8;               // first request after subscribe; client should
+                               // treat its answer as a full layout
+  }
+}
+
+message AuthorityNotice {
+  uint64 seq = 1;
+  Kind kind = 2;
+  uint64 notice_epoch = 3;   // epoch the notice is about
+  uint64 current_epoch = 4;  // server epoch now
+  uint64 tag = 5;            // client tag of the affected solution, if known
+
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    FALLBACK_ENGAGED = 1;    // built-ins took over (disconnect, strike-out)
+    FALLBACK_RELEASED = 2;   // a client solution was accepted again
+    SOLUTION_EXPIRED = 3;    // arrived after the deadline; built-in committed
+    SOLUTION_STALE = 4;     // echoed an old epoch; a newer state committed
+    SOLUTION_INVALID = 5;    // failed validation (see docs/LAYOUT.md)
+  }
+}
+
+message GestureTentative {
+  uint64 seq = 1;
+  uint64 epoch = 2;
+  uint64 window_id = 3;
+  Phase phase = 4;
+  Rect rect = 5;  // the server's own tentative geometry, for awareness only;
+                  // the client MUST NOT answer this event. Coalesced per
+                  // docs/TRANSPORT.md backpressure rules.
+
+  enum Phase {
+    PHASE_UNSPECIFIED = 0;
+    BEGIN = 1;
+    UPDATE = 2;
+    END = 3;  // always followed by LayoutRequest(GESTURE_ENDED)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Commands (ctl channel, client -> server request, server -> client response)
+// ---------------------------------------------------------------------------
+
+message SubmitLayout {
+  uint64 epoch = 1;  // MUST echo the LayoutRequest epoch being answered
+  Mode mode = 2;     // the mode this layout is in (may change from request)
+  // Complete placement for every window of the answered request, bottom-to-
+  // top stacking order. Overlap is legal (floating, monocle); missing or
+  // extra window IDs fail validation.
+  repeated WindowPlacement placements = 3;
+  uint64 tag = 4;  // opaque; echoed in the verdict, used in notices
+}
+
+message LayoutVerdict {
+  Reason reason = 1;
+  uint64 current_epoch = 2;  // server epoch at verdict time
+  uint64 tag = 3;
+
+  enum Reason {
+    ACCEPTED = 0;
+    STALE_EPOCH = 1;      // echoed epoch < server epoch; resnapshot first
+    EXPIRED = 2;          // past the deadline; built-in layout committed
+    INVALID_GEOMETRY = 3; // failed validation (docs/LAYOUT.md invariants)
+    INTERNAL = 4;         // server-side failure; retry on next request
+  }
+}
+
+message RequestSnapshot {}
+
+message Snapshot {
+  uint64 epoch = 1;
+  Mode mode = 2;
+  bool fallback_active = 3;  // true = server built-ins are steering layout
+  OutputInfo output = 4;
+  repeated WindowInfo windows = 5;
+  repeated WindowPlacement placements = 6;  // current committed placements
+}
+
+// Generic failure reply for an unknown or malformed command. Replaces the
+// silence a broken request would otherwise get on the ctl channel.
+message CommandError {
+  uint32 in_reply_to = 1;  // msg_id of the offending request frame
+  string detail = 2;       // human-readable, for logs only
+}

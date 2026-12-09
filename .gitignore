@@ -1,0 +1,9 @@
+target/
+project/target/
+.bloop/
+.bsp/
+.metals/
+.metals.sqlite
+*.class
+.idea/
+.vscode/
