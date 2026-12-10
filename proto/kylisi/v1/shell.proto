@@ -1,4 +1,4 @@
-// kylisi-ipc — v0.3 (draft)
+// kylisi-ipc — v0.4 (draft)
 //
 // The shell family (capability "shell"): the shell client (taskbar,
 // start menu, task view) observes the compositor's window and workspace
@@ -57,13 +57,19 @@ message SwitchWorkspace {
 }
 
 // Server -> shell event: a user gesture the shell should surface
-// (e.g. the task-view keybinding pressed in the compositor).
+// (e.g. the task-view keybinding pressed in the compositor), or a
+// notification the shell should show as a toast (v0.4).
 message ShellNotice {
   enum Kind {
     KIND_UNSPECIFIED = 0;
     TASK_VIEW_TOGGLE = 1;
+    // v0.4: present `title`/`body` as a transient toast.
+    NOTIFICATION = 2;
   }
   Kind kind = 1;
+  // Only set when kind = NOTIFICATION.
+  string title = 2;
+  string body = 3;
 }
 
 // Generic success response for shell commands (0x1003).
