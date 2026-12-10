@@ -80,11 +80,13 @@ final class DwindleEngine extends LayoutEngine:
         assign(first, fr, depth + 1, bounds, hints, out)
         assign(second, sr, depth + 1, bounds, hints, out)
 
-  def layout(request: LayoutRequest): LayoutSolution =
+  def layout(full: LayoutRequest): LayoutSolution =
+    val bounds = full.output.logicalBounds
+    // Floating windows never join the tree; they pass through at the end
+    // (SPEC "Floating windows"). `request` below is tiles-only.
+    val request = full.copy(windows = tileWindows(full))
     if request.windows.isEmpty then
-      return LayoutSolution(Mode.DwinDel, Seq.empty)
-
-    val bounds = request.output.logicalBounds
+      return LayoutSolution(Mode.DwinDel, floatPlacements(full, bounds))
     val inRequest                              = request.windows.map(_.windowId).toSet
     val committed = request.currentPlacements.filter(p => inRequest(p.windowId))
     val newIds =
@@ -113,5 +115,6 @@ final class DwindleEngine extends LayoutEngine:
     val out = mutable.ListBuffer[WindowPlacement]()
     tree.foreach(t => assign(t, bounds, 0, bounds, hints, out))
 
-    // Stacking: tiles ordered by window id ascending (SPEC).
-    LayoutSolution(Mode.DwinDel, out.toList.sortBy(_.windowId))
+    // Stacking: tiles ordered by window id ascending (SPEC), then floats
+    // on top, ids ascending.
+    LayoutSolution(Mode.DwinDel, out.toList.sortBy(_.windowId) ++ floatPlacements(full, bounds))

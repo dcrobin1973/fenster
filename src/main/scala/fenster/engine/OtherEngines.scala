@@ -1,6 +1,6 @@
 package fenster.engine
 
-import LayoutUtil.clampRect
+import LayoutUtil.{clampRect, floatPlacements, tileWindows}
 import scala.collection.mutable
 
 /** MASTER: lowest-id window left at ratio 1/2, equal-slice stack right,
@@ -10,11 +10,15 @@ final class MasterEngine extends LayoutEngine:
   def name: String = "master"
   def supportedModes: Seq[Mode] = Seq(Mode.Master)
 
-  def layout(request: LayoutRequest): LayoutSolution =
-    if request.windows.isEmpty then return LayoutSolution(Mode.Master, Seq.empty)
-    val bounds  = request.output.logicalBounds
-    val windows = request.windows.sortBy(_.windowId)
+  def layout(full: LayoutRequest): LayoutSolution =
+    val bounds  = full.output.logicalBounds
+    // Floating windows pass through at the end (SPEC "Floating
+    // windows"); the master and its stack are tiles only.
+    val windows = tileWindows(full).sortBy(_.windowId)
     val masterW = bounds.width / 2
+
+    if windows.isEmpty then
+      return LayoutSolution(Mode.Master, floatPlacements(full, bounds))
 
     val out = mutable.ListBuffer[WindowPlacement]()
     val master = windows.head
@@ -37,25 +41,28 @@ final class MasterEngine extends LayoutEngine:
         y += slice
       }
 
-    LayoutSolution(Mode.Master, out.toList)
+    LayoutSolution(Mode.Master, out.toList ++ floatPlacements(full, bounds))
 
 /** MONOCLE: every window maximized, focused window stacked on top. */
 final class MonocleEngine extends LayoutEngine:
   def name: String = "monocle"
   def supportedModes: Seq[Mode] = Seq(Mode.Monocle)
 
-  def layout(request: LayoutRequest): LayoutSolution =
-    val bounds = request.output.logicalBounds
-    var order  = request.windows.map(_.windowId).sorted.distinct
-    request.windows.find(_.focused).foreach { f =>
+  def layout(full: LayoutRequest): LayoutSolution =
+    val bounds = full.output.logicalBounds
+    // Tiles maximize, focused tile on top of them; floats pass through
+    // and always stack above the tiles (SPEC "Floating windows").
+    val tiles = tileWindows(full)
+    var order  = tiles.map(_.windowId).sorted.distinct
+    tiles.find(_.focused).foreach { f =>
       order = order.filterNot(_ == f.windowId) :+ f.windowId
     }
     val placements = order.map { id =>
-      val (mw, mh) = request.windows.find(_.windowId == id)
+      val (mw, mh) = tiles.find(_.windowId == id)
         .map(w => (w.minWidth, w.minHeight)).getOrElse((0, 0))
       WindowPlacement(id, clampRect(bounds, mw, mh, bounds))
     }
-    LayoutSolution(Mode.Monocle, placements)
+    LayoutSolution(Mode.Monocle, placements ++ floatPlacements(full, bounds))
 
 /** FLOATING: committed geometry echoed; unplaced windows centered at min
   * size (half the output without hints); focused raised to the top. */
@@ -101,10 +108,12 @@ final class ColumnEngine extends LayoutEngine:
   def name: String = "column"
   def supportedModes: Seq[Mode] = Seq(Mode.Column)
 
-  def layout(request: LayoutRequest): LayoutSolution =
-    if request.windows.isEmpty then return LayoutSolution(Mode.Column, Seq.empty)
-    val bounds  = request.output.logicalBounds
-    val windows = request.windows.sortBy(_.windowId)
+  def layout(full: LayoutRequest): LayoutSolution =
+    val bounds  = full.output.logicalBounds
+    // The column scrolls tiles only; floating windows pass through and
+    // stack above them (SPEC "Floating windows").
+    val windows = tileWindows(full).sortBy(_.windowId)
+    if windows.isEmpty then return LayoutSolution(Mode.Column, floatPlacements(full, bounds))
     val n       = windows.length
     val base    = bounds.height / n
     val rem     = bounds.height % n
@@ -118,4 +127,6 @@ final class ColumnEngine extends LayoutEngine:
       y += slice
     }
 
-    LayoutSolution(Mode.Column, visual.toList.reverse)
+    // Tile placements are bottom-to-top (visual order reversed); floats
+    // go on top, ids ascending.
+    LayoutSolution(Mode.Column, visual.toList.reverse ++ floatPlacements(full, bounds))

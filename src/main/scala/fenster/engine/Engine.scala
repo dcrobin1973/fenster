@@ -83,6 +83,30 @@ trait LayoutEngine:
 /** Clamp a rect up to its min-size hints, then keep it inside `bounds`:
   * output bounds win over hints (conformance/SPEC.md). */
 object LayoutUtil:
+  /** The non-floating windows of a request (the tiling set). */
+  def tileWindows(request: LayoutRequest): Seq[WindowInfo] =
+    request.windows.filterNot(_.floating)
+
+  /** Float placements for the tiling engines (SPEC "Floating windows"):
+    * a floating window is excluded from tiling; it echoes its committed
+    * rect or — without one — centers at its min size (half the output
+    * without hints), like FLOATING's default. Floats are appended after
+    * the tiles, ids ascending, so they always stack on top.
+    * Mirrors kylisi-layout's float_placements. */
+  def floatPlacements(request: LayoutRequest, bounds: Rect): List[WindowPlacement] =
+    request.windows.filter(_.floating).sortBy(_.windowId).map { w =>
+      val rect = request.currentPlacements
+        .find(_.windowId == w.windowId).map(_.rect)
+        .getOrElse {
+          val pw = (if w.minWidth > 0 then w.minWidth else bounds.width / 2).min(bounds.width)
+          val ph = (if w.minHeight > 0 then w.minHeight else bounds.height / 2).min(bounds.height)
+          clampRect(
+            Rect(bounds.x + (bounds.width - pw) / 2, bounds.y + (bounds.height - ph) / 2, pw, ph),
+            w.minWidth, w.minHeight, bounds)
+        }
+      WindowPlacement(w.windowId, rect)
+    }.toList
+
   def clampRect(r: Rect, minWidth: Int, minHeight: Int, bounds: Rect): Rect =
     val w  = math.max(math.max(r.width, minWidth), 0).min(bounds.width)
     val h  = math.max(math.max(r.height, minHeight), 0).min(bounds.height)
