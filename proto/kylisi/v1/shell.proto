@@ -1,0 +1,73 @@
+// kylisi-ipc — v0.3 (draft)
+//
+// The shell family (capability "shell"): the shell client (taskbar,
+// start menu, task view) observes the compositor's window and workspace
+// state and sends small commands back. The server is authoritative:
+// the shell NEVER computes layout, it only reflects and requests.
+//
+// State is pushed as full `ShellState` snapshots (idempotent, cheap at
+// desktop scale) — there are no deltas to mis-order. A client that
+// reconnects receives the current snapshot on the event channel right
+// after the handshake.
+//
+// Message IDs are assigned in docs/TRANSPORT.md and are part of the
+// contract: additive-only, never reused within a major version.
+
+syntax = "proto3";
+
+package kylisi.v1;
+
+// A toplevel window as the shell presents it.
+message ShellWindow {
+  uint64 window_id = 1;
+  string app_id = 2;
+  string title = 3;
+  // 1-based workspace index the window lives on.
+  uint32 workspace = 4;
+  bool focused = 5;
+}
+
+// A workspace row in the task view.
+message ShellWorkspace {
+  // 1-based.
+  uint32 index = 1;
+  uint32 window_count = 2;
+}
+
+// Full shell-visible state; pushed on every change.
+message ShellState {
+  repeated ShellWindow windows = 1;
+  repeated ShellWorkspace workspaces = 2;
+  // 1-based index of the visible workspace.
+  uint32 active_workspace = 3;
+  // 0 when nothing is focused.
+  uint64 focused_window = 4;
+}
+
+// Command: give a window keyboard focus (switching workspaces if it
+// lives on another one).
+message FocusWindow {
+  uint64 window_id = 1;
+}
+
+// Command: make a workspace visible.
+message SwitchWorkspace {
+  // 1-based.
+  uint32 index = 1;
+}
+
+// Server -> shell event: a user gesture the shell should surface
+// (e.g. the task-view keybinding pressed in the compositor).
+message ShellNotice {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    TASK_VIEW_TOGGLE = 1;
+  }
+  Kind kind = 1;
+}
+
+// Generic success response for shell commands (0x1003).
+message ShellAck {
+  // The message id the ack answers.
+  uint32 in_reply_to = 1;
+}
